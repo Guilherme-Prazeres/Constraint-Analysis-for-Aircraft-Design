@@ -51,7 +51,7 @@ class PlotCanvas(FigureCanvas):
         max_gross_weight_kg = self.airplane.config.peso.maxGrossWeight_kg
         AR_design = self.airplane.config.geo.AR_
         time_to_service_ceiling_sec = self.airplane.TimeToServiceCeiling_sec
-        peso = self.airplane.config.peso.maxGrossWeight_kg
+        peso = self.airplane.config.peso.maxGrossWeight_kg * 9.81  # Convert kg to N
         rho_sl = self.airplane.SeaLevelDens_kgm3
         CL_lan = self.airplane.config.aero.CLmaxApproach_
 

@@ -84,6 +84,11 @@ class Aeronave:
     def config(self) -> Config:
         return self._config
 
+    # --- Propriedade de Peso ---
+    @property
+    def maxGrossWeight_kg(self) -> float:
+        return self.config.peso.maxGrossWeight_kg * 9.81  # Convertendo kg para N
+    
     # --- Propriedades Atmosféricas ---
     @property
     def SeaLevelDens_kgm3(self) -> float:
