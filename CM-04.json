@@ -1,0 +1,59 @@
+{
+    "input_parameters": {
+        "geo": {
+            "AR_": 8
+        },
+        "peso": {
+            "maxGrossWeight_kg": 40
+        },
+        "aero": {
+            "CDmin_": 0.0418,
+            "CLTO_": 0.97,
+            "CDTO_": 0.0898,
+            "CLmaxApproach_": 1.6
+        },
+        "perf": {
+            "PropEff_": 0.6,
+            "ServiceCeiling_m": 120,
+            "GroundRunTakeOff_m": 250,
+            "TakeOffSpeed_mps": 16,
+            "TakeOffElevation_m": 0,
+            "muTO_": 0.17,
+            "CruisingAlt_m": 120,
+            "CruisingSpeed_mps": 30,
+            "RateOfClimb_mps": 3.0,
+            "ROCAlt_m": 0.0,
+            "angleOfBank_deg": 35,
+            "GroundrunLanding_m": 250,
+            "StallReserveFactor_": 1.1
+        }
+    },
+    "calculated_properties": {
+        "ApproachDens_kgm3": 1.2232087272841041,
+        "ApproachSpeed_mps": 22.614729818602857,
+        "ClimbAltDens_kgm3": 1.225,
+        "ClimbSpeed_mps": 24.0,
+        "CruisingAltDens_kgm3": 1.2109496571531682,
+        "SeaLevelDens_kgm3": 1.225,
+        "StallSpeedLanding_mps": 20.55884528963896,
+        "TakeOffDens_kgm3": 1.225,
+        "TimeToServiceCeiling_sec": 40.0,
+        "inducedDragFactor_k": 0.04908600082108922,
+        "loadFactorTurn_n": 1.220774588761456,
+        "oswaldFactor_e0": 0.8105923299393963,
+        "q_Approach_pa": 312.79037619637757,
+        "q_Climb_pa": 352.8,
+        "q_Cruise_pa": 544.9273457189257,
+        "q_TakeOff_pa": 78.39999999999999
+    },
+    "selected_design_point": {
+        "W/S [kg/m\u00b2]": "50.79",
+        "P [kW]": "3.25",
+        "S_wing [m\u00b2]": "0.79",
+        "Wingspan [m]": "2.51",
+        "AR": "8",
+        "P [HP]": "4.36",
+        "Time to Service Ceiling [s]": "40",
+        "Approach Velocity [m/s]": "22.55"
+    }
+}

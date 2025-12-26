@@ -4,55 +4,55 @@ from dataclasses import dataclass, field
 from aerocalc import std_atm as ISA
 
 # ---------------------------------------------------------------------------
-# DEFINIR CLASSES DE CONFIGURAÇÃO (INPUTS) COM DATACLASSES
+# PASSO 1: DEFINIR CLASSES DE CONFIGURAÇÃO (INPUTS)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class GeometriaConfig:
     """Parâmetros Geométricos da Aeronave."""
-    AR_: float = 13  # Alongamento (Adimensional)
+    AR_: float = 8.0          # Alongamento (Adimensional)
 
 @dataclass
 class PesoConfig:
     """Parâmetros de Peso da Aeronave."""
-    maxGrossWeight_kg: float = 40
+    maxGrossWeight_kg: float = 40.0
 
 @dataclass
 class AerodinamicaConfig:
     """Parâmetros Aerodinâmicos Fundamentais."""
-    CDmin_: float = 0.0418  # Coeficiente de arrasto parasita mínimo
-    CLTO_: float = 0.97     # Coeficiente de sustentação na decolagem
-    CDTO_: float = 0.0898    # Coeficiente de arrasto na decolagem
-    CLmaxApproach_: float = 1.6 # CL máximo na aproximação
+    CDmin_: float = 0.0418    # Coeficiente de arrasto parasita mínimo
+    CLTO_: float = 0.97       # CL na decolagem
+    CDTO_: float = 0.0898     # CD na decolagem
+    CLmaxApproach_: float = 1.6 # CL máximo na aproximação (pouso)
 
 @dataclass
 class PerformanceConfig:
     """Requisitos de Performance."""
     # Geral
-    PropEff_: float = 0.6  # Eficiência da hélice
-    ServiceCeiling_m: float = 120 # Teto de serviço
+    PropEff_: float = 0.6            # Eficiência da hélice (eta_p)
+    ServiceCeiling_m: float = 120.0  # Teto de serviço (alvo)
 
     # Decolagem
-    GroundRunTakeOff_m: float = 120
-    TakeOffSpeed_mps: float = 16
-    TakeOffElevation_m: float = 0
-    muTO_: float = 0.17  # Coeficiente de atrito no solo
+    GroundRunTakeOff_m: float = 250.0
+    TakeOffSpeed_mps: float = 16.0   # V_LOF (Apenas para ref. nominal, o gráfico calcula dinamicamente)
+    TakeOffElevation_m: float = 0.0
+    muTO_: float = 0.17              # Coef. atrito solo (Rolling resistance)
 
     # Cruzeiro
-    CruisingAlt_m: float = 120
-    CruisingSpeed_mps: float = 30
+    CruisingAlt_m: float = 120.0
+    CruisingSpeed_mps: float = 30.0
 
     # Subida
-    RateOfClimb_mps: float = 3.0
-    ROCAlt_m: float = 0.0
+    RateOfClimb_mps: float = 3.0     # ROC ao nível do mar exigida
+    ROCAlt_m: float = 0.0            # Altitude onde se exige essa ROC
 
     # Curva
-    angleOfBank_deg: float = 35
+    angleOfBank_deg: float = 35.0
 
     # Pouso
-    GroundrunLanding_m: float = 100
-    StallReserveFactor_: float = 1.1
-    TopOfFinalApproach_m = 15.24  # 50 ft utilizando FAR-23 para sizing
+    GroundrunLanding_m: float = 250.0
+    StallReserveFactor_: float = 1.1 # Margem acima do estol (Ex: 1.1 * Vstall)
+    TopOfFinalApproach_m: float = 15.24  # 50 ft (obstáculo padrão FAR-23)
 
 @dataclass
 class Config:
@@ -64,62 +64,68 @@ class Config:
 
 
 # ---------------------------------------------------------------------------
-# PASSO 2: CRIAR A CLASSE PRINCIPAL "AERONAVE" (FACADE PATTERN)
-# Esta classe é o ponto central. Ela recebe a configuração e expõe todos os
-# parâmetros (de entrada e calculados) de forma simples.
+# PASSO 2: CLASSE PRINCIPAL "AERONAVE"
 # ---------------------------------------------------------------------------
 
 class Aeronave:
     """
     Classe principal que representa a aeronave.
-    
-    Objeto de configuração e todos os cálculos são realizados internamente como
-    propriedades.
+    Calcula propriedades físicas e de performance baseadas na configuração.
     """
     def __init__(self, config: Config):
         self._config = config
     
-    # --- Acesso simplificado às configurações de entrada ---
     @property
     def config(self) -> Config:
         return self._config
 
-    # --- Propriedade de Peso ---
-    @property
-    def maxGrossWeight_kg(self) -> float:
-        return self.config.peso.maxGrossWeight_kg * 9.81  # Convertendo kg para N
-    
-    # --- Propriedades Atmosféricas ---
+    # --- Propriedades Atmosféricas (Helpers) ---
+    def _get_density(self, altitude_m: float) -> float:
+        """Helper interno para pegar densidade do aerocalc."""
+        return ISA.alt2density(altitude_m, density_units='kg/m**3', alt_units='m')
+
     @property
     def SeaLevelDens_kgm3(self) -> float:
-        return ISA.alt2density(0, density_units='kg/m**3', alt_units='m')
+        return self._get_density(0)
 
     @property
     def TakeOffDens_kgm3(self) -> float:
-        return ISA.alt2density(self.config.perf.TakeOffElevation_m, density_units='kg/m**3', alt_units='m')
+        return self._get_density(self.config.perf.TakeOffElevation_m)
 
     @property
     def CruisingAltDens_kgm3(self) -> float:
-        return ISA.alt2density(self.config.perf.CruisingAlt_m, density_units='kg/m**3', alt_units='m')
+        return self._get_density(self.config.perf.CruisingAlt_m)
         
     @property
     def ClimbAltDens_kgm3(self) -> float:
-        return ISA.alt2density(self.config.perf.ROCAlt_m, density_units='kg/m**3', alt_units='m')
+        return self._get_density(self.config.perf.ROCAlt_m)
     
     @property
     def ApproachDens_kgm3(self) -> float:
-        return ISA.alt2density(self.config.perf.TopOfFinalApproach_m, density_units='kg/m**3', alt_units='m')
+        return self._get_density(self.config.perf.TopOfFinalApproach_m)
 
-    # --- Propriedades Aerodinâmicas  ---
+    # --- Motor / Potência ---
+    def get_engine_power_drop(self, altitude_m: float) -> float:
+        """
+        Retorna o fator de queda de potência (Gagg-Farrar) para motor a pistão.
+        Fator = (Power_Alt / Power_SL)
+        """
+        sigma = self._get_density(altitude_m) / self.SeaLevelDens_kgm3
+        # Modelo Gagg-Farrar
+        factor = (1.132 * sigma) - 0.132
+        return max(0.0, factor)
+
+    # --- Aerodinâmica ---
     @property
     def oswaldFactor_e0(self) -> float:
-        # Equação para estimar fator de oswald segundo Raymer cap12
+        # Estimativa Raymer (Cap 12) para asas retas
         return 1.78 * (1 - 0.045 * self.config.geo.AR_**0.68) - 0.64
     
     @property
     def inducedDragFactor_k(self) -> float:
         return 1.0 / (math.pi * self.config.geo.AR_ * self.oswaldFactor_e0)
     
+    # --- Pressões Dinâmicas (q) ---
     @property
     def q_Cruise_pa(self) -> float:
         return 0.5 * self.CruisingAltDens_kgm3 * (self.config.perf.CruisingSpeed_mps**2)
@@ -130,36 +136,63 @@ class Aeronave:
         
     @property
     def q_TakeOff_pa(self) -> float:
-        # Velocidade média durante a corrida de decolagem (V_LOF / sqrt(2))
+        # q baseada na velocidade média de energia (V_LOF / sqrt(2))
+        # Nota: Para o diagrama de restrições, o cálculo é dinâmico, mas este serve de referência.
         return 0.5 * self.TakeOffDens_kgm3 * (self.config.perf.TakeOffSpeed_mps / math.sqrt(2))**2
 
     @property
     def q_Approach_pa(self) -> float:
         return 0.5 * self.ApproachDens_kgm3 * (self.ApproachSpeed_mps**2)
 
-    # --- Propriedades de Performance ---
-        
-    @property
-    def TimeToServiceCeiling_sec(self) -> int:
-        return self.config.perf.ServiceCeiling_m / self.config.perf.RateOfClimb_mps
-
+    # --- Performance Calculada ---
     @property
     def ClimbSpeed_mps(self) -> float:
-        # Exemplo: velocidade de subida como 80% da velocidade de cruzeiro
+        # Estimativa: V_climb geralmente é ~80% da V_cruzeiro ou calculada para L/D max
         return self.config.perf.CruisingSpeed_mps * 0.8
         
     @property
     def loadFactorTurn_n(self) -> float:
-        # Fator de carga em curva (n)
-        return 1 / math.cos(math.radians(self.config.perf.angleOfBank_deg))
+        # Fator de carga n = 1/cos(phi)
+        rad = math.radians(self.config.perf.angleOfBank_deg)
+        return 1.0 / math.cos(rad)
         
     @property
+    def TimeToServiceCeiling_sec(self) -> float:
+        """
+        Calcula tempo de subida usando método da 'Razão de Subida Média'.
+        Considera que no Teto de Serviço a ROC é 0.5 m/s (100 ft/min).
+        """
+        roc_sl = self.config.perf.RateOfClimb_mps
+        roc_service_ceiling = 0.5 # Definição padrão de teto de serviço
+        target_alt = self.config.perf.ServiceCeiling_m
+        
+        # Evita divisão por zero se ROC for muito baixa
+        if roc_sl <= roc_service_ceiling:
+            return 9999.0 
+            
+        # Média linear da ROC durante a subida
+        roc_avg = (roc_sl + roc_service_ceiling) / 2.0
+        
+        return target_alt / roc_avg
+
+    @property
     def StallSpeedLanding_mps(self) -> float:
-       # Estimativa baseada em Gudmundsson, "General Aviation Aircraft Design", eq. 17.30
-       # V_stall = sqrt(S_G / 0.5136) em nós, depois convertido para m/s
-       s_g_ft = self.config.perf.GroundrunLanding_m * 3.281
-       v_stall_knots = math.sqrt(s_g_ft / 0.5136)
-       return v_stall_knots * 0.514444
+        """
+        Estima V_stall necessária para pousar na distância especificada.
+        Baseado em Gudmundsson (Eq 17-30 reformulada para SI).
+        S_g_m = 0.5136 * (V_stall_knots^2) / 3.281
+        Isolando V_stall em m/s:
+        """
+        s_g_m = self.config.perf.GroundrunLanding_m
+        
+        # Constantes derivadas da conversão de unidades da equacao original (Knots/Ft -> m/s / m)
+        # V_stall (m/s) ~= sqrt( S_g(m) / 0.083 ) aproximadamente.
+        # Cálculo exato reverso:
+        s_g_ft = s_g_m * 3.28084
+        v_stall_kts = math.sqrt(s_g_ft / 0.5136)
+        v_stall_mps = v_stall_kts * 0.514444
+        
+        return v_stall_mps
 
     @property
     def ApproachSpeed_mps(self) -> float:
@@ -168,39 +201,25 @@ class Aeronave:
 
     # --- Método de Resumo ---
     def resume(self):
-        """Imprime um resumo completo dos parâmetros de entrada e calculados."""
+        """Imprime um resumo completo dos parâmetros."""
         print("=============== RESUMO DOS PARÂMETROS DA AERONAVE ===============")
         
-        def print_config_section(name, config_obj):
-            print(f"\n--- {name} (Inputs) ---")
-            for key, value in config_obj.__dict__.items():
-                if isinstance(value, (int, float)):
-                    print(f"{key:35}: {value:.3f}")
-                else:
-                    print(f"{key:35}: {value}")
+        def print_section(name, obj):
+            print(f"\n--- {name} ---")
+            for k, v in obj.__dict__.items():
+                print(f"{k:35}: {v}")
 
-        print_config_section("Configurações de Geometria", self.config.geo)
-        print_config_section("Configurações de Peso", self.config.peso)
-        print_config_section("Configurações de Aerodinâmica", self.config.aero)
-        print_config_section("Configurações de Performance", self.config.perf)
+        print_section("Geometria", self.config.geo)
+        print_section("Peso", self.config.peso)
+        print_section("Aerodinâmica", self.config.aero)
+        print_section("Performance (Inputs)", self.config.perf)
         
-        print("\n--- Parâmetros Calculados ---")
-        calculated_props = {
-            "Densidade ao Nível do Mar (kg/m³)": self.SeaLevelDens_kgm3,
-            "Densidade na Altitude de Decolagem (kg/m³)": self.TakeOffDens_kgm3,
-            "Densidade na Altitude de Cruzeiro (kg/m³)": self.CruisingAltDens_kgm3,
-            "Fator de Oswald (e0)": self.oswaldFactor_e0,
-            "Fator de Arrasto Induzido (k)": self.inducedDragFactor_k,
-            "Pressão Dinâmica em Cruzeiro (Pa)": self.q_Cruise_pa,
-            "Pressão Dinâmica na Subida (Pa)": self.q_Climb_pa,
-            "Pressão Dinâmica na Decolagem (Pa)": self.q_TakeOff_pa,
-            "Razão de Subida (m/s)": self.RateOfClimb_mps,
-            "Fator de Carga em Curva (n)": self.loadFactorTurn_n,
-            "Velocidade de Estol no Pouso (m/s)": self.StallSpeedLanding_mps,
-            "Velocidade de Aproximação (m/s)": self.ApproachSpeed_mps,
-        }
+        print("\n--- Resultados Calculados ---")
+        print(f"{'Fator de Oswald (e0)':45}: {self.oswaldFactor_e0:.4f}")
+        print(f"{'Razão de Subida Média (m/s)':45}: {(self.config.perf.RateOfClimb_mps + 0.5)/2:.2f}")
+        print(f"{'Tempo ao Teto (s)':45}: {self.TimeToServiceCeiling_sec:.1f}")
+        print(f"{'Vel. Estol Pouso (m/s)':45}: {self.StallSpeedLanding_mps:.2f}")
+        print(f"{'Vel. Aproximação (m/s)':45}: {self.ApproachSpeed_mps:.2f}")
+        print(f"{'Densidade Cruzeiro (kg/m³)':45}: {self.CruisingAltDens_kgm3:.4f}")
         
-        for key, value in calculated_props.items():
-            print(f"{key:45}: {value:.4f}")
-        
-        print("\n========================= FIM DO RESUMO =========================")
+        print("\n=================================================================")
