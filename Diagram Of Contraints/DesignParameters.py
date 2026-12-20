@@ -51,10 +51,11 @@ class PerformanceConfig:
     angleOfBank_deg: float = 35.0
 
     # Autonomia (Endurance / Loiter)
+    # Espera com V e altitude constantes
     Endurance_h: float = 2.0             # Autonomia exigida
-    LoiterAlt_m: float = 120.0           # Altitude de espera (loiter)
+    LoiterAlt_m: float = 120.0           # Altitude de espera (constante)
+    LoiterSpeed_mps: float = 20.0        # Velocidade de espera (constante)
     EnduranceFuelFraction_: float = 0.10 # Fração do MTOW queimada no segmento (W_comb / W0)
-    BSFC_gkWh: float = 500.0             # Consumo específico do motor [g/kWh]
 
     # Pouso
     GroundrunLanding_m: float = 250.0
@@ -212,56 +213,61 @@ class Aeronave:
     def ApproachSpeed_mps(self) -> float:
         return self.StallSpeedLanding_mps * self.config.perf.StallReserveFactor_
 
-    # --- Autonomia (Endurance) - Breguet para hélice ---
+    # --- Autonomia (Endurance) - V e altitude constantes ---
     @property
-    def EnduranceCL_(self) -> float:
-        """
-        CL de máxima autonomia (hélice): máximo CL^1.5/CD -> CL = sqrt(3*CD0/k).
-        Limitado a V >= 1.2*V_stall (CL <= CLmax/1.44) para manter margem de estol.
-        """
-        cl_min_power = math.sqrt(3 * self.config.aero.CDmin_ / self.inducedDragFactor_k)
-        cl_stall_limit = self.config.aero.CLmaxApproach_ / 1.2**2
-        return min(cl_min_power, cl_stall_limit)
+    def q_Loiter_pa(self) -> float:
+        return 0.5 * self.LoiterDens_kgm3 * self.config.perf.LoiterSpeed_mps**2
 
     @property
-    def EnduranceCD_(self) -> float:
-        return self.config.aero.CDmin_ + self.inducedDragFactor_k * self.EnduranceCL_**2
+    def EnduranceCLopt_(self) -> float:
+        """
+        CL no início da espera que maximiza a autonomia com V e altitude constantes.
+        Maximizando atan(a*CL0) - atan(a*CL0*(1-ff)) em CL0:
+            CL0 = sqrt(CD0/k) / sqrt(1 - ff)
+        (a média geométrica de CL0 e CL1 é o CL de (L/D)max).
+        """
+        ff = min(max(self.config.perf.EnduranceFuelFraction_, 0.0), 0.99)
+        return math.sqrt(self.config.aero.CDmin_ / self.inducedDragFactor_k) / math.sqrt(1.0 - ff)
 
     @property
-    def EnduranceFactor_(self) -> float:
-        """CL^1.5 / CD na condição de autonomia."""
-        return self.EnduranceCL_**1.5 / self.EnduranceCD_
+    def EnduranceOptWingLoading_Pa(self) -> float:
+        """W/S [Pa] de máxima autonomia (máximo BSFC admissível) com V e altitude constantes."""
+        return self.q_Loiter_pa * self.EnduranceCLopt_
 
-    def LoiterSpeed_mps(self, ws_pa: float) -> float:
-        """Velocidade de máxima autonomia para uma dada carga alar W/S [Pa]."""
-        return math.sqrt(2 * ws_pa / (self.LoiterDens_kgm3 * self.EnduranceCL_))
+    @property
+    def LDmax_(self) -> float:
+        return 0.5 / math.sqrt(self.config.aero.CDmin_ * self.inducedDragFactor_k)
 
-    def _breguet_endurance_coeff(self) -> float:
+    def LoiterCL(self, ws_pa: float) -> float:
+        """CL no início da espera (W = W0) para uma dada W/S [Pa]."""
+        return ws_pa / self.q_Loiter_pa
+
+    def LoiterLD(self, ws_pa: float) -> float:
+        """L/D no início da espera."""
+        cl = self.LoiterCL(ws_pa)
+        return cl / (self.config.aero.CDmin_ + self.inducedDragFactor_k * cl**2)
+
+    def RequiredBSFC_gkWh(self, ws_pa: float) -> float:
         """
-        Breguet (hélice), escrito em função de W/S:
-            E = A / sqrt(W0/S)
-            A = (eta_p / (g*c)) * (CL^1.5/CD) * sqrt(2*rho) * ((1 - ff)^-0.5 - 1)
-        c = consumo específico em kg/J (BSFC [g/kWh] / 3.6e9).
+        Maior BSFC [g/kWh] com que a fração de combustível dada cumpre a autonomia exigida,
+        voando com V e altitude constantes (CL cai à medida que o combustível queima).
+
+        dE = -(eta_p / (c*g*V)) * (L/D) * dW/W,   CL = W/(q S)  ->  dW/W = dCL/CL
+        E  = eta_p / (c*g*V) * 1/sqrt(k*CD0) * [atan(CL0*a) - atan(CL1*a)],  a = sqrt(k/CD0)
+        Isolando c [kg/J]; BSFC [g/kWh] = c * 3.6e9.
         """
         perf = self.config.perf
-        ff = min(max(perf.EnduranceFuelFraction_, 0.0), 0.99)
-        c_kgJ = max(perf.BSFC_gkWh, 1e-6) / 3.6e9
-        return (perf.PropEff_ / (9.81 * c_kgJ)) * self.EnduranceFactor_ \
-            * math.sqrt(2 * self.LoiterDens_kgm3) * ((1 - ff)**-0.5 - 1)
-
-    def EnduranceAtWingLoading_h(self, ws_pa: float) -> float:
-        """Autonomia [h] obtida com a fração de combustível dada, para W/S [Pa]."""
-        if ws_pa <= 0:
+        E_s = perf.Endurance_h * 3600.0
+        if ws_pa <= 0 or E_s <= 0:
             return 0.0
-        return self._breguet_endurance_coeff() / math.sqrt(ws_pa) / 3600.0
-
-    @property
-    def EnduranceMaxWingLoading_Pa(self) -> float:
-        """Maior W/S [Pa] que ainda atinge a autonomia exigida."""
-        E_req_s = self.config.perf.Endurance_h * 3600.0
-        if E_req_s <= 0:
-            return math.inf
-        return (self._breguet_endurance_coeff() / E_req_s)**2
+        cd0, k = self.config.aero.CDmin_, self.inducedDragFactor_k
+        ff = min(max(perf.EnduranceFuelFraction_, 0.0), 0.99)
+        a = math.sqrt(k / cd0)
+        cl0 = self.LoiterCL(ws_pa)
+        cl1 = cl0 * (1.0 - ff)
+        integral = (math.atan(cl0 * a) - math.atan(cl1 * a)) / math.sqrt(k * cd0)
+        c_kgJ = perf.PropEff_ * integral / (9.81 * perf.LoiterSpeed_mps * E_s)
+        return c_kgJ * 3.6e9
 
 
     # --- Método de Resumo ---
@@ -286,8 +292,8 @@ class Aeronave:
         print(f"{'Vel. Estol Pouso (m/s)':45}: {self.StallSpeedLanding_mps:.2f}")
         print(f"{'Vel. Aproximação (m/s)':45}: {self.ApproachSpeed_mps:.2f}")
         print(f"{'Densidade Cruzeiro (kg/m³)':45}: {self.CruisingAltDens_kgm3:.4f}")
-        print(f"{'CL Autonomia':45}: {self.EnduranceCL_:.3f}")
-        print(f"{'CL^1.5/CD Autonomia':45}: {self.EnduranceFactor_:.2f}")
-        print(f"{'W/S máx. p/ Autonomia (kg/m²)':45}: {self.EnduranceMaxWingLoading_Pa / 9.81:.1f}")
+        print(f"{'CL ótimo no início da espera':45}: {self.EnduranceCLopt_:.3f}")
+        print(f"{'(L/D)max':45}: {self.LDmax_:.2f}")
+        print(f"{'W/S ótima p/ Autonomia (kg/m²)':45}: {self.EnduranceOptWingLoading_Pa / 9.81:.1f}")
         
         print("\n=================================================================")

@@ -11,7 +11,7 @@ A figura não tem título: a legenda/caption fica no corpo do relatório.
 """
 import sys
 import json
-from dataclasses import fields
+from dataclasses import fields, asdict
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +69,56 @@ def br(value, decimals):
     return f"{value:,.{decimals}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+# --- Dados salvos (PNG com metadados ou JSON) ----------------------------------
+PNG_DATA_KEY = "ConstraintDiagramData"   # chave do bloco de texto embutido no PNG
+
+
+def saved_data(config, point):
+    """Dados que permitem recarregar a sessão (mesmo formato dos JSONs antigos)."""
+    return {"input_parameters": asdict(config), "selected_design_point": dict(point)}
+
+
+def read_saved_data(path):
+    """
+    Lê os dados salvos nos metadados de um PNG gerado pelo app.
+    Retorna o dict com 'input_parameters' e 'selected_design_point'.
+    """
+    from PIL import Image
+    try:
+        with Image.open(path) as img:
+            text = img.info.get(PNG_DATA_KEY)
+    except OSError:
+        raise ValueError("Not a valid image file.")
+    if not text:
+        raise ValueError("This image has no Constraint Diagram data "
+                         "(only reports saved by this version of the app can be loaded).")
+    data = json.loads(text)
+    if "input_parameters" not in data:
+        raise ValueError("File has no 'input_parameters'.")
+    return data
+
+
+def apply_inputs(config, input_parameters):
+    """
+    Copia os valores salvos para um Config existente (in-place).
+    Retorna (ignorados, faltando): chaves do arquivo que não existem mais no app e
+    inputs do app que o arquivo não tinha (ficam com o valor atual).
+    """
+    ignored, missing = [], []
+    for group in ("geo", "peso", "aero", "perf"):
+        obj = getattr(config, group)
+        values = input_parameters.get(group, {})
+        known = {f.name: f for f in fields(obj)}
+        for name, value in values.items():
+            if name not in known:
+                ignored.append(name)
+                continue
+            current = getattr(obj, name)
+            setattr(obj, name, type(current)(value))
+        missing += [n for n in known if n not in values]
+    return ignored, missing
+
+
 # --- Leitura do JSON ----------------------------------------------------------
 def load_airplane(data):
     """Reconstrói Config/Aeronave a partir de 'input_parameters' (ignora chaves desconhecidas)."""
@@ -111,16 +161,15 @@ def draw_diagram(ax, airplane, point):
         c[key] = np.asarray(c[key]) / mtow
 
     envelope = np.max([c[key] for key, *_ in SERIES], axis=0)
-    ws_limit = min(c["WS_stall_kgm2"], c["WS_endurance_kgm2"], WS_MAX)
+    ws_limit = min(c["WS_stall_kgm2"], WS_MAX)
 
     # Regiões inviáveis
     ax.fill_between(ws, 0, envelope, color=INFEASIBLE, lw=0, zorder=0)
     ax.axvspan(c["WS_stall_kgm2"], WS_MAX, facecolor=INFEASIBLE, edgecolor=MUTED,
                hatch="////", lw=0, zorder=0)
+    # W/S ótima de autonomia: referência, não limite
     if c["WS_endurance_kgm2"] < WS_MAX:
-        ax.axvspan(c["WS_endurance_kgm2"], WS_MAX, facecolor=INFEASIBLE, edgecolor=MUTED,
-                   hatch="\\\\\\\\", lw=0, zorder=0)
-        ax.axvline(c["WS_endurance_kgm2"], color=INK, ls=(0, (1, 1.6)), lw=1.6, zorder=3)
+        ax.axvline(c["WS_endurance_kgm2"], color=INK, ls=(0, (4, 2, 1, 2)), lw=1.2, zorder=3)
 
     # Curvas de restrição
     handles = []
@@ -132,12 +181,15 @@ def draw_diagram(ax, airplane, point):
     handles.append(Patch(facecolor=INFEASIBLE, edgecolor=MUTED, hatch="////",
                          label="Limite de estol no pouso"))
     if c["WS_endurance_kgm2"] < WS_MAX:
-        handles.append(Patch(facecolor=INFEASIBLE, edgecolor=MUTED, hatch="\\\\\\\\",
-                             label="Limite de $W/S$ por autonomia"))
+        handles.append(Line2D([], [], color=INK, ls=(0, (4, 2, 1, 2)), lw=1.2,
+                              label="$W/S$ de máxima autonomia"))
     handles.append(Patch(facecolor=INFEASIBLE, edgecolor="none", label="Região inviável"))
 
     # Rótulo da região viável
     x_lab = 0.6 * ws_limit
+    ws_opt = c["WS_endurance_kgm2"]
+    if abs(x_lab - ws_opt) < 7 and ws_opt < ws_limit:   # não deixar a reta cortar o rótulo
+        x_lab = (ws_opt + ws_limit) / 2 if ws_limit - ws_opt > 14 else ws_opt / 2
     y_env = np.interp(x_lab, ws, envelope)
     if y_env < PW_MAX * 0.8:
         ax.text(x_lab, y_env + 0.75 * (PW_MAX - y_env), "Região viável", color=INK_2,
@@ -227,7 +279,6 @@ def input_rows(a):
         R("$C_{L,max}$ na aproximação", ae.CLmaxApproach_, 2, "–"),
         ("group", "Propulsão"),
         R("Eficiência da hélice, $\\eta_p$", p.PropEff_, 2, "–"),
-        R("Consumo específico, BSFC", p.BSFC_gkWh, 0, "g/kWh"),
         ("group", "Decolagem"),
         R("Corrida no solo, $S_G$", p.GroundRunTakeOff_m, 0, "m"),
         R("Fator de saída do solo, $V_{LOF}/V_{S,TO}$", p.LiftOffFactor_, 2, "–"),
@@ -244,6 +295,7 @@ def input_rows(a):
         ("group", "Autonomia"),
         R("Autonomia exigida, $E$", p.Endurance_h, 1, "h"),
         R("Altitude de espera", p.LoiterAlt_m, 0, "m"),
+        R("Velocidade de espera, $V_E$", p.LoiterSpeed_mps, 1, "m/s"),
         R("Fração de combustível, $W_f\\,/\\,W_0$", p.EnduranceFuelFraction_, 2, "–"),
         ("group", "Pouso"),
         R("Corrida de pouso, $S_L$", p.GroundrunLanding_m, 0, "m"),
@@ -262,8 +314,9 @@ def output_rows(a, point, curves):
         ("Wingspan [m]", "Envergadura, $b$", 2, "m"),
         ("Stall Speed [m/s]", "Velocidade de estol (pouso), $V_S$", 2, "m/s"),
         ("Lift-off Speed [m/s]", "Velocidade de saída do solo, $V_{LOF}$", 2, "m/s"),
-        ("Loiter Speed [m/s]", "Velocidade de espera, $V_E$", 2, "m/s"),
-        ("Endurance [h]", "Autonomia obtida", 2, "h"),
+        ("Loiter CL", "$C_L$ no início da espera", 3, "–"),
+        ("Loiter L/D", "$L/D$ no início da espera", 2, "–"),
+        ("Required BSFC [g/kWh]", "BSFC máximo admissível", 0, "g/kWh"),
         ("Time to Service Ceiling [s]", "Tempo até o teto de serviço", 0, "s"),
     ]
     present = [r for r in point_rows if r[0] in point]
@@ -276,10 +329,10 @@ def output_rows(a, point, curves):
         R("Fator de Oswald, $e_0$", a.oswaldFactor_e0, 3, "–"),
         R("Fator de arrasto induzido, $k$", a.inducedDragFactor_k, 4, "–"),
         R("Fator de carga na curva, $n$", a.loadFactorTurn_n, 2, "–"),
-        R("$C_L$ de máxima autonomia", a.EnduranceCL_, 3, "–"),
-        R("$C_L^{3/2}/C_D$ na espera", a.EnduranceFactor_, 2, "–"),
+        R("$(L/D)_{max}$", a.LDmax_, 2, "–"),
+        R("$C_L$ ótimo no início da espera", a.EnduranceCLopt_, 3, "–"),
         R("$W/S$ máx. – estol no pouso", curves["WS_stall_kgm2"], 1, "kg/m²"),
-        R("$W/S$ máx. – autonomia", curves["WS_endurance_kgm2"], 1, "kg/m²"),
+        R("$W/S$ de máxima autonomia", curves["WS_endurance_kgm2"], 1, "kg/m²"),
     ]
     return rows
 
@@ -318,7 +371,9 @@ def save_report_figure(airplane, point, out_path):
         draw_table(fig.add_axes([0.565, *table_rect[:1], 0.405, table_rect[1]]),
                    "Resultado", output_rows(airplane, point, curves), row_h)
 
-        fig.savefig(out_path, dpi=300, facecolor="white")
+        # Inputs + ponto de projeto embutidos no PNG (texto invisível) -> botão Load
+        meta = {PNG_DATA_KEY: json.dumps(saved_data(airplane.config, point))}
+        fig.savefig(out_path, dpi=300, facecolor="white", metadata=meta)
 
 
 def main():

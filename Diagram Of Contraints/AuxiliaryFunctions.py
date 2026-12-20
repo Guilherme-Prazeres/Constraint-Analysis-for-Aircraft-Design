@@ -13,7 +13,7 @@ def compute_constraint_curves(airplane, WSmax_kgm2=80, Resolution=200):
         cruise, climb, turn,
         takeoff, endurance          sea-level rated power required [kW] for each W/S
         WS_stall_kgm2               max W/S from the landing stall speed
-        WS_endurance_kgm2           max W/S from the Breguet endurance requirement
+        WS_endurance_kgm2           W/S of maximum endurance at fixed V and altitude (reference)
     """
     Start_Pa = 1.0    # Avoid W/S = 0
     WS_Pa_List = np.linspace(Start_Pa, WSmax_kgm2 * 9.81, Resolution)
@@ -132,17 +132,17 @@ def compute_constraint_curves(airplane, WSmax_kgm2=80, Resolution=200):
     V_stall_req = airplane.StallSpeedLanding_mps
     WS_stall_Pa = 0.5 * rho_sl * (V_stall_req**2) * airplane.config.aero.CLmaxApproach_
 
-    # --- 6. Endurance (Loiter) Constraint ---
-    # (a) Power: aircraft loiters at its best-endurance CL (max CL^1.5/CD for
-    #     propeller), so loiter speed scales with W/S: V_E = sqrt(2(W/S)/(rho*CL_E)).
-    #     T/W = D/W = CD_E/CL_E
-    tw_end = airplane.EnduranceCD_ / airplane.EnduranceCL_
-    P_END = [get_P_required_sl_rated(tw_end, airplane.LoiterSpeed_mps(ws), alt_loiter)
-             for ws in WS_Pa_List]
+    # --- 6. Endurance (Loiter) Constraint - constant V and altitude ---
+    # (a) Power at the start of the loiter (W = W0): same form as cruise, at V_loiter.
+    V_loiter = airplane.config.perf.LoiterSpeed_mps
+    q_loiter = airplane.q_Loiter_pa
+    def calc_loiter(ws_pa):
+        tw = (q_loiter * CDmin / ws_pa) + (k_factor * ws_pa / q_loiter)
+        return get_P_required_sl_rated(tw, V_loiter, alt_loiter)
+    P_END = [calc_loiter(ws) for ws in WS_Pa_List]
 
-    # (b) Wing loading: Breguet endurance E ~ 1/sqrt(W/S), so the required
-    #     endurance (for the given fuel fraction / BSFC) caps W/S (vertical line).
-    WS_end_kgm2 = airplane.EnduranceMaxWingLoading_Pa / 9.81
+    # (b) Reference (not a limit): W/S of maximum endurance (max allowable BSFC) at fixed V, h.
+    WS_end_kgm2 = airplane.EnduranceOptWingLoading_Pa / 9.81
 
     return {
         "WS_kgm2": WS_kgm2,

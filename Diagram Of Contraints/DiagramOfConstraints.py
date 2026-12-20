@@ -11,7 +11,7 @@ from math import sqrt
 # Import your classes
 from DesignParameters import Aeronave, Config
 from AuxiliaryFunctions import ConstraintPoly, compute_constraint_curves
-from ReportFigure import save_report_figure
+from ReportFigure import save_report_figure, read_saved_data, apply_inputs, design_point
 
 
 class PlotCanvas(FigureCanvas):
@@ -85,12 +85,13 @@ class PlotCanvas(FigureCanvas):
         except (ZeroDivisionError, ValueError):
             V_lof = 0
 
-        # Endurance at this wing loading (Breguet) and best-endurance loiter speed
+        # Loiter at constant V and altitude: CL, L/D and required BSFC
         try:
-            V_loiter = self.airplane.LoiterSpeed_mps(ws_pa) if x_WS > 0 else 0
-            endurance_h = self.airplane.EnduranceAtWingLoading_h(ws_pa)
+            CL_loiter = self.airplane.LoiterCL(ws_pa) if x_WS > 0 else 0
+            LD_loiter = self.airplane.LoiterLD(ws_pa) if x_WS > 0 else 0
+            bsfc_req = self.airplane.RequiredBSFC_gkWh(ws_pa)
         except (ZeroDivisionError, ValueError):
-            V_loiter, endurance_h = 0, 0
+            CL_loiter, LD_loiter, bsfc_req = 0, 0, 0
 
         self.coordinate_table.blockSignals(True)
         self.coordinate_table.setItem(0, 1, QTableWidgetItem(f"{x_WS:.2f}"))
@@ -103,8 +104,9 @@ class PlotCanvas(FigureCanvas):
         self.coordinate_table.setItem(7, 1, QTableWidgetItem(f"{time_to_service_ceiling_sec:.0f}"))
         self.coordinate_table.setItem(8, 1, QTableWidgetItem(f"{V_stall:.2f}"))
         self.coordinate_table.setItem(9, 1, QTableWidgetItem(f"{V_lof:.2f}"))
-        self.coordinate_table.setItem(10, 1, QTableWidgetItem(f"{V_loiter:.2f}"))
-        self.coordinate_table.setItem(11, 1, QTableWidgetItem(f"{endurance_h:.2f}"))
+        self.coordinate_table.setItem(10, 1, QTableWidgetItem(f"{CL_loiter:.3f}"))
+        self.coordinate_table.setItem(11, 1, QTableWidgetItem(f"{LD_loiter:.2f}"))
+        self.coordinate_table.setItem(12, 1, QTableWidgetItem(f"{bsfc_req:.0f}"))
         self.coordinate_table.blockSignals(False)
 
     def plot_constraints(self, airplane):
@@ -143,9 +145,9 @@ class PlotCanvas(FigureCanvas):
         line_cruise, = self.ax.plot(WS_kgm2, P_CR, linestyle='--', color='red')
         line_app, = self.ax.plot(WS_APP, P_APP_Poly, linestyle='--', color='grey')
         line_end, = self.ax.plot(WS_kgm2, P_END, linestyle='-.', color='darkorange')
+        # Reference line: W/S of maximum endurance at fixed V, h (not a limit)
         if WS_end_kgm2 < WSmax_kgm2:
-            self.ax.axvline(WS_end_kgm2, linestyle='-.', color='darkorange')
-            self.ax.axvspan(WS_end_kgm2, WSmax_kgm2, color='darkorange', alpha=0.2)
+            self.ax.axvline(WS_end_kgm2, linestyle=':', color='darkorange', linewidth=1.5)
 
         # Fill Areas (Shading)
         self.ax.add_patch(ConstraintPoly(WS_kgm2, P_CVT, 'magenta', 0.1))
@@ -165,8 +167,8 @@ class PlotCanvas(FigureCanvas):
         
         self.ax.set_xlabel('$W/S\\,[\\,kg/m^2]$')
         self.ax.set_ylabel('$P/W\\,[\\,kW/kg]$')
-        end_label = (f'Endurance (W/S ≤ {WS_end_kgm2:.0f})' if WS_end_kgm2 < WSmax_kgm2
-                     else f'Endurance (W/S ≤ {WS_end_kgm2:.0f}, off-chart)')
+        end_label = (f'Loiter (W/S opt = {WS_end_kgm2:.0f})' if WS_end_kgm2 < WSmax_kgm2
+                     else f'Loiter (W/S opt = {WS_end_kgm2:.0f}, off-chart)')
         self.ax.legend([line_turn, line_climb, line_to, line_cruise, line_app, line_end],
                        ['Turn', 'Climb', 'T/O run', 'Cruise', 'App Stall', end_label], loc='upper left')
         
@@ -213,7 +215,7 @@ class MainWindow(QWidget):
         self.clicked_point_table = QTableWidget()
         headers = ["W/S [kg/m²]", "P/W [kW/kg]", "P [kW]", "P [HP]", "S_wing [m²]", "Wingspan [m]", "AR",
                    "Time to Service Ceiling [s]", "Stall Speed [m/s]", "Lift-off Speed [m/s]",
-                   "Loiter Speed [m/s]", "Endurance [h]"]
+                   "Loiter CL", "Loiter L/D", "Required BSFC [g/kWh]"]
         self.clicked_point_table.setRowCount(len(headers))
         self.clicked_point_table.setColumnCount(2)
         self.clicked_point_table.setHorizontalHeaderLabels(["Output", "Value"])
@@ -240,6 +242,10 @@ class MainWindow(QWidget):
         self.save_btn = QPushButton("Save Report (PNG)")
         self.save_btn.clicked.connect(self.save_report)
         left_layout.addWidget(self.save_btn)
+
+        self.load_btn = QPushButton("Load Inputs (PNG)")
+        self.load_btn.clicked.connect(self.load_inputs)
+        left_layout.addWidget(self.load_btn)
 
         main_layout.addLayout(left_layout, 1) # Ratio 1
 
@@ -365,6 +371,36 @@ class MainWindow(QWidget):
                 QMessageBox.information(self, "Success", f"Report image saved to:\n{filePath}")
             except Exception as e:
                 QMessageBox.critical(self, "Error", f"Failed to save image.\nError: {e}")
+
+    def load_inputs(self):
+        """Restores every input (and the design point) from a report PNG saved by the app."""
+        filePath, _ = QFileDialog.getOpenFileName(
+            self, "Load Inputs", "", "Report images (*.png)")
+        if not filePath:
+            return
+        try:
+            data = read_saved_data(filePath)
+            ignored, missing = apply_inputs(self.config, data["input_parameters"])
+            point = design_point(data)
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not load inputs.\nError: {e}")
+            return
+
+        self.load_editable_attrs()
+        self.update_plot()
+
+        ws, pw = point.get("W/S [kg/m²]"), point.get("P/W [kW/kg]")
+        if ws and pw:
+            self.canvas.current_design_point = (ws, pw)
+            self.canvas.update_plot_marker(ws, pw)
+            self.canvas.update_output_table(ws, pw)
+
+        msg = f"Inputs loaded from:\n{filePath}"
+        if ignored:
+            msg += "\n\nIgnored (no longer used by the app): " + ", ".join(ignored)
+        if missing:
+            msg += "\n\nNot in the file (kept current values): " + ", ".join(missing)
+        QMessageBox.information(self, "Loaded", msg)
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
