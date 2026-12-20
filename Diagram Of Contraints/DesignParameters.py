@@ -21,7 +21,8 @@ class PesoConfig:
 class AerodinamicaConfig:
     """Parâmetros Aerodinâmicos Fundamentais."""
     CDmin_: float = 0.0418    # Coeficiente de arrasto parasita mínimo
-    CLTO_: float = 0.97       # CL na decolagem
+    CLTO_: float = 0.97       # CL durante a corrida no solo (atitude de rolagem)
+    CLmaxTO_: float = 1.4     # CL máximo na configuração de decolagem (define V_stall,TO)
     CDTO_: float = 0.0898     # CD na decolagem
     CLmaxApproach_: float = 1.6 # CL máximo na aproximação (pouso)
 
@@ -34,7 +35,7 @@ class PerformanceConfig:
 
     # Decolagem
     GroundRunTakeOff_m: float = 250.0
-    TakeOffSpeed_mps: float = 16.0   # V_LOF (Apenas para ref. nominal, o gráfico calcula dinamicamente)
+    LiftOffFactor_: float = 1.1      # V_LOF = fator * V_stall,TO (tipicamente 1.1 a 1.2)
     TakeOffElevation_m: float = 0.0
     muTO_: float = 0.17              # Coef. atrito solo (Rolling resistance)
 
@@ -48,6 +49,12 @@ class PerformanceConfig:
 
     # Curva
     angleOfBank_deg: float = 35.0
+
+    # Autonomia (Endurance / Loiter)
+    Endurance_h: float = 2.0             # Autonomia exigida
+    LoiterAlt_m: float = 120.0           # Altitude de espera (loiter)
+    EnduranceFuelFraction_: float = 0.10 # Fração do MTOW queimada no segmento (W_comb / W0)
+    BSFC_gkWh: float = 500.0             # Consumo específico do motor [g/kWh]
 
     # Pouso
     GroundrunLanding_m: float = 250.0
@@ -104,6 +111,10 @@ class Aeronave:
     def ApproachDens_kgm3(self) -> float:
         return self._get_density(self.config.perf.TopOfFinalApproach_m)
 
+    @property
+    def LoiterDens_kgm3(self) -> float:
+        return self._get_density(self.config.perf.LoiterAlt_m)
+
     # --- Motor / Potência ---
     def get_engine_power_drop(self, altitude_m: float) -> float:
         """
@@ -134,11 +145,14 @@ class Aeronave:
     def q_Climb_pa(self) -> float:
         return 0.5 * self.ClimbAltDens_kgm3 * (self.ClimbSpeed_mps**2)
         
-    @property
-    def q_TakeOff_pa(self) -> float:
-        # q baseada na velocidade média de energia (V_LOF / sqrt(2))
-        # Nota: Para o diagrama de restrições, o cálculo é dinâmico, mas este serve de referência.
-        return 0.5 * self.TakeOffDens_kgm3 * (self.config.perf.TakeOffSpeed_mps / math.sqrt(2))**2
+    # --- Decolagem (dependem de W/S) ---
+    def StallSpeedTakeOff_mps(self, ws_pa: float) -> float:
+        """V_stall,TO = sqrt(2 (W/S) / (rho_TO * CLmax_TO))."""
+        return math.sqrt(2.0 * ws_pa / (self.TakeOffDens_kgm3 * self.config.aero.CLmaxTO_))
+
+    def LiftOffSpeed_mps(self, ws_pa: float) -> float:
+        """V_LOF = fator * V_stall,TO."""
+        return self.config.perf.LiftOffFactor_ * self.StallSpeedTakeOff_mps(ws_pa)
 
     @property
     def q_Approach_pa(self) -> float:
@@ -197,7 +211,58 @@ class Aeronave:
     @property
     def ApproachSpeed_mps(self) -> float:
         return self.StallSpeedLanding_mps * self.config.perf.StallReserveFactor_
-    
+
+    # --- Autonomia (Endurance) - Breguet para hélice ---
+    @property
+    def EnduranceCL_(self) -> float:
+        """
+        CL de máxima autonomia (hélice): máximo CL^1.5/CD -> CL = sqrt(3*CD0/k).
+        Limitado a V >= 1.2*V_stall (CL <= CLmax/1.44) para manter margem de estol.
+        """
+        cl_min_power = math.sqrt(3 * self.config.aero.CDmin_ / self.inducedDragFactor_k)
+        cl_stall_limit = self.config.aero.CLmaxApproach_ / 1.2**2
+        return min(cl_min_power, cl_stall_limit)
+
+    @property
+    def EnduranceCD_(self) -> float:
+        return self.config.aero.CDmin_ + self.inducedDragFactor_k * self.EnduranceCL_**2
+
+    @property
+    def EnduranceFactor_(self) -> float:
+        """CL^1.5 / CD na condição de autonomia."""
+        return self.EnduranceCL_**1.5 / self.EnduranceCD_
+
+    def LoiterSpeed_mps(self, ws_pa: float) -> float:
+        """Velocidade de máxima autonomia para uma dada carga alar W/S [Pa]."""
+        return math.sqrt(2 * ws_pa / (self.LoiterDens_kgm3 * self.EnduranceCL_))
+
+    def _breguet_endurance_coeff(self) -> float:
+        """
+        Breguet (hélice), escrito em função de W/S:
+            E = A / sqrt(W0/S)
+            A = (eta_p / (g*c)) * (CL^1.5/CD) * sqrt(2*rho) * ((1 - ff)^-0.5 - 1)
+        c = consumo específico em kg/J (BSFC [g/kWh] / 3.6e9).
+        """
+        perf = self.config.perf
+        ff = min(max(perf.EnduranceFuelFraction_, 0.0), 0.99)
+        c_kgJ = max(perf.BSFC_gkWh, 1e-6) / 3.6e9
+        return (perf.PropEff_ / (9.81 * c_kgJ)) * self.EnduranceFactor_ \
+            * math.sqrt(2 * self.LoiterDens_kgm3) * ((1 - ff)**-0.5 - 1)
+
+    def EnduranceAtWingLoading_h(self, ws_pa: float) -> float:
+        """Autonomia [h] obtida com a fração de combustível dada, para W/S [Pa]."""
+        if ws_pa <= 0:
+            return 0.0
+        return self._breguet_endurance_coeff() / math.sqrt(ws_pa) / 3600.0
+
+    @property
+    def EnduranceMaxWingLoading_Pa(self) -> float:
+        """Maior W/S [Pa] que ainda atinge a autonomia exigida."""
+        E_req_s = self.config.perf.Endurance_h * 3600.0
+        if E_req_s <= 0:
+            return math.inf
+        return (self._breguet_endurance_coeff() / E_req_s)**2
+
 
     # --- Método de Resumo ---
     def resume(self):
@@ -221,5 +286,8 @@ class Aeronave:
         print(f"{'Vel. Estol Pouso (m/s)':45}: {self.StallSpeedLanding_mps:.2f}")
         print(f"{'Vel. Aproximação (m/s)':45}: {self.ApproachSpeed_mps:.2f}")
         print(f"{'Densidade Cruzeiro (kg/m³)':45}: {self.CruisingAltDens_kgm3:.4f}")
+        print(f"{'CL Autonomia':45}: {self.EnduranceCL_:.3f}")
+        print(f"{'CL^1.5/CD Autonomia':45}: {self.EnduranceFactor_:.2f}")
+        print(f"{'W/S máx. p/ Autonomia (kg/m²)':45}: {self.EnduranceMaxWingLoading_Pa / 9.81:.1f}")
         
         print("\n=================================================================")
